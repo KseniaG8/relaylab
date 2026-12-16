@@ -14,7 +14,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
-
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -36,7 +35,7 @@ jobs:
         run: |
           mkdir -p dist
           cp build/libs/relaylab-1.0.0-all.jar dist/
-          cp README.md dist/ 2>/dev/null || echo "README.md not found" > dist/README.md
+          cp README.md dist/ 2>/dev/null || true
           cp docker-compose.yml dist/ 2>/dev/null || true
           cp .env.example dist/ 2>/dev/null || true
           cat > dist/launcher.sh <<'EOF'
@@ -69,3 +68,81 @@ jobs:
             relaylab-1.0.0.zip.sha256
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  echo-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: build-test-package
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java 23
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '23'
+          cache: gradle
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Build fat JAR
+        run: ./gradlew shadowJar --no-daemon
+
+      - name: Start coturn in Docker
+        run: |
+          docker run -d --name coturn-smoke \
+            -p 3478:3478/udp \
+            -p 49160-49200:49160-49200/udp \
+            coturn/coturn:4.6.3-r0 \
+            -n --listening-port=3478 \
+            --realm=relaylab.local \
+            --user=relaylab:smoke-password \
+            --lt-cred-mech --fingerprint --no-cli --no-tls --no-dtls \
+            --min-port=49160 --max-port=49200 \
+            --no-multicast-peers \
+            --external-ip=127.0.0.1 \
+            --allowed-peer-ip=127.0.0.0-127.255.255.255 \
+            --denied-peer-ip=0.0.0.0-0.255.255.255 \
+            --denied-peer-ip=169.254.0.0-169.254.255.255
+          sleep 3
+          docker ps
+          docker logs coturn-smoke | tail -20
+
+      - name: Echo smoke 2 cycles x 3 payload
+        run: |
+          java -jar build/libs/relaylab-1.0.0-all.jar \
+            --server 127.0.0.1:3478 \
+            --user relaylab \
+            --password smoke-password \
+            --realm relaylab.local \
+            --cycles 2 --echo-per-cycle 3 --payload-bytes 128 \
+            --report smoke-report.json
+          echo "=== smoke-report.json ==="
+          cat smoke-report.json
+
+      - name: Verify smoke report
+        run: |
+          python3 - <<'PY'
+          import json, sys
+          r = json.load(open("smoke-report.json"))
+          assert r["cycles_success"] == 2, f"cycles_success={r['cycles_success']}"
+          assert r["echo_verified"] == 6, f"echo_verified={r['echo_verified']}"
+          assert r["cleanup_unconfirmed"] == 0, f"cleanup_unconfirmed={r['cleanup_unconfirmed']}"
+          assert r["echo_mismatch"] == 0, f"echo_mismatch={r['echo_mismatch']}"
+          assert r["actual_rate_datagrams_per_s"] <= 20.0, f"rate={r['actual_rate_datagrams_per_s']}"
+          print("echo-smoke OK:", r["cycles_success"], "cycles,", r["echo_verified"], "echo, rate", r["actual_rate_datagrams_per_s"])
+          PY
+
+      - name: Upload smoke report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: echo-smoke-report
+          path: smoke-report.json
+          if-no-files-found: ignore
+
+      - name: Stop coturn
+        if: always()
+        run: docker rm -f coturn-smoke || true
