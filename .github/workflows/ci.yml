@@ -24,6 +24,9 @@ jobs:
           java-version: '23'
           cache: gradle
 
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
       - name: Build and unit tests
         run: ./gradlew build test --no-daemon
 
