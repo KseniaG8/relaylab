@@ -18,7 +18,7 @@ public final class Limiter {
 
     public synchronized void acquire() {
         if (sentTotal >= maxTotal) {
-            throw new LimiterExceeded("total budget exceeded: " + sentTotal + " >= " + maxTotal);
+            throw new LimiterExceeded("total budget exceeded:  " + sentTotal + " >= " + maxTotal);
         }
         long now = System.nanoTime();
         long elapsedMs = (now - windowStartNanos) / 1_000_000L;
