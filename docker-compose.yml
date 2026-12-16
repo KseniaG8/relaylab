@@ -45,6 +45,7 @@ services:
       - relaylab-net
     volumes:
       - ./build/libs:/app/libs:ro
+      - ./reports:/app/reports
     working_dir: /app
     environment:
       - TURN_USER=${TURN_USER:-relaylab}
