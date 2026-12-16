@@ -35,6 +35,8 @@ public final class StunMessage {
     public static final int ATTR_LIFETIME = 0x000D;
     public static final int ATTR_REQUESTED_TRANSPORT = 0x0019;
     public static final int ATTR_FINGERPRINT = 0x8028;
+    public static final int ATTR_DATA = 0x0013;
+    public static final int ATTR_XOR_PEER_ADDRESS = 0x0012;
 
     public final int type;
     public final int length;

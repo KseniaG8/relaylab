@@ -1,6 +1,7 @@
 package local.relaylab;
 
 import local.relaylab.turn.TurnClient;
+
 import java.util.HashMap;
 import java.util.Map;
 
@@ -14,6 +15,7 @@ public class Main {
 
         boolean dryRun = opts.containsKey("--dry-run");
         boolean allocateOnly = opts.containsKey("--allocate-only");
+        boolean echoOnly = opts.containsKey("--echo-only");
 
         String server = opts.getOrDefault("--server", "127.0.0.1:3478");
         String user = opts.getOrDefault("--user", System.getenv().getOrDefault("TURN_USER", "relaylab"));
@@ -43,6 +45,7 @@ public class Main {
         System.out.println("  payloadBytes  = " + payloadBytes);
         System.out.println("  dryRun        = " + dryRun);
         System.out.println("  allocateOnly  = " + allocateOnly);
+        System.out.println("  echoOnly      = " + echoOnly);
 
         if (dryRun) {
             System.out.println("dry-run: no network operations performed.");
@@ -54,7 +57,7 @@ public class Main {
 
             System.out.println("client A local port = " + a.localPort());
             System.out.println("client B local port = " + b.localPort());
-            if (a.localPort() == b.localPort()) fail("A and B share UDP port — must be different");
+            if (a.localPort() == b.localPort()) fail("A and B share UDP port");
 
             a.allocate();
             b.allocate();
@@ -65,18 +68,46 @@ public class Main {
             System.out.println("B: relayed = " + b.relayedAddress + " lifetime=" + b.lifetimeSeconds);
 
             if (a.relayedAddress.equals(b.relayedAddress)) {
-                fail("A and B got the same XOR-RELAYED-ADDRESS — two allocations not independent");
+                fail("A and B got the same XOR-RELAYED-ADDRESS");
             }
             System.out.println("v0.1 Allocate/auth OK: two distinct XOR-RELAYED-ADDRESS");
 
             if (allocateOnly) {
-                System.out.println("--allocate-only: done, no data plane (v0.1 scope).");
+                System.out.println("--allocate-only: done, no data plane.");
                 return;
             }
 
-            System.out.println("data plane not implemented yet (v0.2).");
+            a.createPermission(b.relayedAddress);
+            b.createPermission(a.relayedAddress);
+            System.out.println("permissions: A allows " + b.relayedAddress + ", B allows " + a.relayedAddress);
+
+            if (echoOnly) {
+                EchoRunner.Stats s = EchoRunner.runEcho(a, b, echoPerCycle, payloadBytes, 3000);
+                printStats("echo-only", s);
+                return;
+            }
+
+            System.out.println("churn not implemented yet (v1.0).");
             System.exit(2);
         }
+    }
+
+    private static void printStats(String label, EchoRunner.Stats s) {
+        System.out.println("--- " + label + " ---");
+        System.out.println("echo_sent       = " + s.echoSent);
+        System.out.println("echo_verified   = " + s.echoVerified);
+        System.out.println("echo_timeout    = " + s.echoTimeout);
+        System.out.println("echo_mismatch   = " + s.echoMismatch);
+        System.out.println("echo_duplicate  = " + s.echoDuplicate);
+        System.out.println("payload_bytes_sent     = " + s.payloadBytesSent);
+        System.out.println("payload_bytes_verified = " + s.payloadBytesVerified);
+        if (!s.rttMs.isEmpty()) {
+            long min = s.rttMs.stream().mapToLong(Long::longValue).min().orElse(0);
+            long max = s.rttMs.stream().mapToLong(Long::longValue).max().orElse(0);
+            System.out.println("rtt_ms: n=" + s.rttMs.size() + " min=" + min + " max=" + max);
+        }
+        double rate = s.echoSent == 0 ? 0 : (100.0 * s.echoVerified / s.echoSent);
+        System.out.printf("echo success rate = %.1f%%%n", rate);
     }
 
     private static Map<String, String> parseArgs(String[] args) {
@@ -107,25 +138,21 @@ public class Main {
               relaylab --server 172.28.0.10:3478 --user relaylab --password <secret>
                [--realm relaylab.local]
                [--cycles 10] [--echo-per-cycle 5] [--payload-bytes 128]
-               [--allocate-only] [--dry-run] [--help] [--version]
+               [--allocate-only] [--echo-only] [--dry-run] [--help] [--version]
 
             Options:
-              --server <host:port>    coturn endpoint (default 127.0.0.1:3478)
+              --server <host:port>    coturn endpoint
               --user <name>           TURN username (or env TURN_USER)
               --password <secret>     TURN password (or env TURN_PASSWORD)
               --realm <realm>         TURN realm (or env TURN_REALM)
               --cycles <n>            churn cycles, 1..10 (default 10)
               --echo-per-cycle <n>    echo packets per cycle, 1..5 (default 5)
               --payload-bytes <n>     payload size, 64..512 (default 128)
-              --allocate-only         only Allocate/auth A+B, print relayed addresses
+              --allocate-only         only Allocate/auth A+B
+              --echo-only             one cycle: Allocate + permissions + echo
               --dry-run               validate params, no network
               --help, -h              this help
               --version               version string
-
-            Limits (S1/S2/S3):
-              <= 20 client->server UDP datagrams/sec
-              <= 1000 datagrams per run
-              new ops <= 60s, drain <= 40s, cleanup <= 10s, run <= 110s
             """);
     }
 }
