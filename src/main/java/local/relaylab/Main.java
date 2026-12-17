@@ -27,11 +27,13 @@ public class Main {
         String realm = opts.getOrDefault("--realm", System.getenv().getOrDefault("TURN_REALM", "relaylab.local"));
         int cycles = parseInt(opts.getOrDefault("--cycles", "10"), "--cycles");
         int echoPerCycle = parseInt(opts.getOrDefault("--echo-per-cycle", "5"), "--echo-per-cycle");
+        int echoCount = parseInt(opts.getOrDefault("--echo-count", "50"), "--echo-count");
         int payloadBytes = parseInt(opts.getOrDefault("--payload-bytes", "128"), "--payload-bytes");
         int maxRate = parseInt(opts.getOrDefault("--max-rate", "20"), "--max-rate");
         int maxTotal = parseInt(opts.getOrDefault("--max-total", "1000"), "--max-total");
         String reportPath = opts.getOrDefault("--report", "report.json");
         int echoTimeoutMs = parseInt(opts.getOrDefault("--echo-timeout-ms", "3000"), "--echo-timeout-ms");
+        long maxDurationMs = Long.parseLong(opts.getOrDefault("--max-duration-ms", "0"));
 
         if (cycles < 1 || cycles > 10) fail("--cycles must be in [1, 10], got " + cycles);
         if (echoPerCycle < 1 || echoPerCycle > 5) fail("--echo-per-cycle must be in [1, 5], got " + echoPerCycle);
@@ -54,12 +56,19 @@ public class Main {
         System.out.println("  maxRate       = " + maxRate + "/s");
         System.out.println("  maxTotal      = " + maxTotal);
         System.out.println("  report        = " + reportPath);
+        System.out.println("  stablePair    = " + stablePair);
+        if (stablePair) System.out.println("  echoCount     = " + echoCount);
+        if (maxDurationMs > 0) System.out.println("  maxDurationMs = " + maxDurationMs);
 
         if (dryRun) { System.out.println("dry-run: no network operations."); return; }
 
         final Limiter limiter = new Limiter(maxRate, maxTotal);
 
-        long maxDurationMs = Long.parseLong(opts.getOrDefault("--max-duration-ms", "0"));
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            cancelled.set(true);
+            System.out.println("SIGINT received: finishing current cycle and cleanup...");
+        }));
+
         if (maxDurationMs > 0) {
             new Thread(() -> {
                 try { Thread.sleep(maxDurationMs); } catch (InterruptedException ignore) {}
@@ -67,11 +76,6 @@ public class Main {
                 System.out.println("timeout reached (" + maxDurationMs + " ms): cancelling...");
             }).start();
         }
-
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            cancelled.set(true);
-            System.out.println("SIGINT received: finishing current cycle and cleanup...");
-        }));
 
         if (allocateOnly) {
             try (TurnClient a = new TurnClient("A", host, port, user, password, realm);
@@ -87,25 +91,19 @@ public class Main {
 
         if (echoOnly) cycles = 1;
 
-        if (stablePair) {
-            Report report = ChurnRunner.runStablePair(host, port, user, password, realm,
-                    parseInt(opts.getOrDefault("--echo-count", "50"), "--echo-count"),
-                    payloadBytes, echoTimeoutMs,
-                    () -> { if (!cancelled.get()) limiter.acquire(); });
-            report.datagramsSent = limiter.sentTotal();
-            report.sendWindowSec = (System.nanoTime() - limiter.startNanos) / 1_000_000_000.0;
-            report.actualRate = limiter.actualRate();
-            report.printSummary();
-            report.toJson(new File(reportPath));
-            return;
-        }
-
         Report report = null;
         try {
-            report = ChurnRunner.run(host, port, user, password, realm,
-                    cycles, echoPerCycle, payloadBytes, echoTimeoutMs,
-                    () -> { if (!cancelled.get()) limiter.acquire(); },
-                    () -> cancelled.get());
+            if (stablePair) {
+                report = ChurnRunner.runStablePair(host, port, user, password, realm,
+                        echoCount, payloadBytes, echoTimeoutMs,
+                        () -> { if (!cancelled.get()) limiter.acquire(); },
+                        () -> cancelled.get());
+            } else {
+                report = ChurnRunner.run(host, port, user, password, realm,
+                        cycles, echoPerCycle, payloadBytes, echoTimeoutMs,
+                        () -> { if (!cancelled.get()) limiter.acquire(); },
+                        () -> cancelled.get());
+            }
         } finally {
             if (report != null) {
                 report.datagramsSent = limiter.sentTotal();
@@ -149,10 +147,11 @@ public class Main {
               relaylab --server 172.28.0.10:3478 --user relaylab --password <secret>
                [--realm relaylab.local]
                [--cycles 10] [--echo-per-cycle 5] [--payload-bytes 128]
+               [--stable-pair] [--echo-count 50]
+               [--max-duration-ms <n>]
                [--max-rate 20] [--max-total 1000]
                [--report report.json] [--echo-timeout-ms 3000]
                [--allocate-only] [--echo-only] [--dry-run] [--help] [--version]
-               [--max-duration-ms <n>]  cancel after N ms (timeout injection, for P3)
             """);
     }
 }

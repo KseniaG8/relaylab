@@ -117,10 +117,11 @@ public final class ChurnRunner {
 
     public static Report runStablePair(String host, int port, String user, String password, String realm,
                                        int echoCount, int payloadBytes, int echoTimeoutMs,
-                                       DatagramSink sink) throws IOException {
+                                       DatagramSink sink, BooleanSupplier cancelled) throws IOException {
         Report r = new Report();
         long t0 = System.nanoTime();
         TurnClient a = null, b = null;
+        boolean deletedA = false, deletedB = false;
         try {
             a = new TurnClient("A", host, port, user, password, realm);
             b = new TurnClient("B", host, port, user, password, realm);
@@ -130,13 +131,20 @@ public final class ChurnRunner {
             r.activePeak = 2;
             r.cyclesStarted = 1;
 
-            if (a.relayedAddress.equals(b.relayedAddress)) throw new IOException("same relay address");
+            if (a.relayedAddress.equals(b.relayedAddress)) {
+                throw new IOException("same relay address");
+            }
 
             a.createPermission(b.relayedAddress); sink.onSend();
             b.createPermission(a.relayedAddress); sink.onSend();
 
             int mid = echoCount / 2;
+            int verified = 0;
             for (int seq = 0; seq < echoCount; seq++) {
+                if (cancelled.getAsBoolean()) {
+                    r.notes.add("cancelled during echo seq " + seq);
+                    break;
+                }
                 if (seq == mid) {
                     a.refresh(600); sink.onSend();
                     b.refresh(600); sink.onSend();
@@ -149,7 +157,9 @@ public final class ChurnRunner {
 
                 TurnClient.IncomingData fromA = b.receiveData(echoTimeoutMs);
                 if (fromA == null) { r.echoTimeout++; continue; }
-                if (fromA.data.length < 1 || fromA.data[0] != EchoRunner.REQUEST_MARKER) { r.echoMismatch++; continue; }
+                if (fromA.data.length < 1 || fromA.data[0] != EchoRunner.REQUEST_MARKER) {
+                    r.echoMismatch++; continue;
+                }
                 byte[] reply = EchoRunner.buildReplyPayload(fromA.data);
                 b.sendToPeer(a.relayedAddress, reply); sink.onSend();
 
@@ -159,23 +169,31 @@ public final class ChurnRunner {
                     r.echoVerified++;
                     r.payloadBytesVerified += echo.data.length;
                     r.rttMs.add((System.nanoTime() - et0) / 1_000_000);
-                } else r.echoMismatch++;
+                    verified++;
+                } else {
+                    r.echoMismatch++;
+                }
             }
 
-            boolean delA = deleteAllocation(a, r); sink.onSend();
-            boolean delB = deleteAllocation(b, r); sink.onSend();
-            if (delA && delB) r.cyclesSuccess = 1;
-            else r.cyclesFailed = 1;
+            deletedA = deleteAllocation(a, r); sink.onSend();
+            deletedB = deleteAllocation(b, r); sink.onSend();
+
+            if (verified > 0 && deletedA && deletedB) r.cyclesSuccess = 1;
+            else if (!cancelled.getAsBoolean()) r.cyclesFailed = 1;
         } catch (Exception e) {
             r.cyclesFailed = 1;
             r.notes.add("stable-pair failed: " + e.getMessage());
         } finally {
+            if (a != null && !deletedA) { deleteAllocation(a, r); }
+            if (b != null && !deletedB) { deleteAllocation(b, r); }
             if (a != null) try { a.close(); } catch (Exception ignore) {}
             if (b != null) try { b.close(); } catch (Exception ignore) {}
         }
         long elapsed = System.nanoTime() - t0;
         r.observationSec = elapsed / 1_000_000_000.0;
-        if (r.observationSec > 0) r.goodputBytesPerSec = r.payloadBytesVerified / r.observationSec;
+        if (r.observationSec > 0) {
+            r.goodputBytesPerSec = r.payloadBytesVerified / r.observationSec;
+        }
         return r;
     }
 
