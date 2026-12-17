@@ -19,6 +19,7 @@ public class Main {
         boolean dryRun = opts.containsKey("--dry-run");
         boolean allocateOnly = opts.containsKey("--allocate-only");
         boolean echoOnly = opts.containsKey("--echo-only");
+        boolean stablePair = opts.containsKey("--stable-pair");
 
         String server = opts.getOrDefault("--server", "127.0.0.1:3478");
         String user = opts.getOrDefault("--user", System.getenv().getOrDefault("TURN_USER", "relaylab"));
@@ -57,7 +58,20 @@ public class Main {
         if (dryRun) { System.out.println("dry-run: no network operations."); return; }
 
         final Limiter limiter = new Limiter(maxRate, maxTotal);
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> cancelled.set(true)));
+
+        long maxDurationMs = Long.parseLong(opts.getOrDefault("--max-duration-ms", "0"));
+        if (maxDurationMs > 0) {
+            new Thread(() -> {
+                try { Thread.sleep(maxDurationMs); } catch (InterruptedException ignore) {}
+                cancelled.set(true);
+                System.out.println("timeout reached (" + maxDurationMs + " ms): cancelling...");
+            }).start();
+        }
+
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            cancelled.set(true);
+            System.out.println("SIGINT received: finishing current cycle and cleanup...");
+        }));
 
         if (allocateOnly) {
             try (TurnClient a = new TurnClient("A", host, port, user, password, realm);
@@ -71,22 +85,42 @@ public class Main {
             return;
         }
 
-        if (echoOnly) {
-            cycles = 1;
+        if (echoOnly) cycles = 1;
+
+        if (stablePair) {
+            Report report = ChurnRunner.runStablePair(host, port, user, password, realm,
+                    parseInt(opts.getOrDefault("--echo-count", "50"), "--echo-count"),
+                    payloadBytes, echoTimeoutMs,
+                    () -> { if (!cancelled.get()) limiter.acquire(); });
+            report.datagramsSent = limiter.sentTotal();
+            report.sendWindowSec = (System.nanoTime() - limiter.startNanos) / 1_000_000_000.0;
+            report.actualRate = limiter.actualRate();
+            report.printSummary();
+            report.toJson(new File(reportPath));
+            return;
         }
 
-        Report report = ChurnRunner.run(host, port, user, password, realm,
-                cycles, echoPerCycle, payloadBytes, echoTimeoutMs,
-                () -> { if (!cancelled.get()) limiter.acquire(); });
-
-        report.datagramsSent = limiter.sentTotal();
-        report.sendWindowSec = (System.nanoTime() - limiter.startNanos) / 1_000_000_000.0;
-        report.actualRate = limiter.actualRate();
-
-        report.printSummary();
-        File f = new File(reportPath);
-        report.toJson(f);
-        System.out.println("report written: " + f.getAbsolutePath());
+        Report report = null;
+        try {
+            report = ChurnRunner.run(host, port, user, password, realm,
+                    cycles, echoPerCycle, payloadBytes, echoTimeoutMs,
+                    () -> { if (!cancelled.get()) limiter.acquire(); },
+                    () -> cancelled.get());
+        } finally {
+            if (report != null) {
+                report.datagramsSent = limiter.sentTotal();
+                report.sendWindowSec = (System.nanoTime() - limiter.startNanos) / 1_000_000_000.0;
+                report.actualRate = limiter.actualRate();
+                report.printSummary();
+                File f = new File(reportPath);
+                try {
+                    report.toJson(f);
+                    System.out.println("report written: " + f.getAbsolutePath());
+                } catch (Exception e) {
+                    System.err.println("failed to write report: " + e.getMessage());
+                }
+            }
+        }
     }
 
     private static Map<String, String> parseArgs(String[] args) {
@@ -118,6 +152,7 @@ public class Main {
                [--max-rate 20] [--max-total 1000]
                [--report report.json] [--echo-timeout-ms 3000]
                [--allocate-only] [--echo-only] [--dry-run] [--help] [--version]
+               [--max-duration-ms <n>]  cancel after N ms (timeout injection, for P3)
             """);
     }
 }
