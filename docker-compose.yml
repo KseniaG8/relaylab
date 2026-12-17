@@ -51,7 +51,7 @@ services:
       - TURN_USER=${TURN_USER:-relaylab}
       - TURN_PASSWORD=${TURN_PASSWORD:-CHANGE_ME_STRONG_PASSWORD}
       - TURN_REALM=${TURN_REALM:-relaylab.local}
-    entrypoint: ["java", "-jar", "/app/libs/relaylab-0.1.0-all.jar"]
+    entrypoint: ["java", "-jar", "/app/libs/relaylab-1.0.0-all.jar"]
     profiles: ["cli"]
 
 networks:
